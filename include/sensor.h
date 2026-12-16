@@ -375,7 +375,7 @@ inline bool read_oscillator_resistance_ohms(float &R_ohms) {
     }
 
     const float period_s = (float)(osc_edge_us[n - 1] - osc_edge_us[1]) / 1.0e6f / (float)(n - 2);
-    R_ohms = OSC_CAL_A * powf(period_s, OSC_CAL_B);
+    R_ohms = OSC_CAL_A * powf(fmaxf(period_s - OSC_CAL_T0_S, 0.0f), OSC_CAL_B);
     Serial.print(F("[Sensor] Oscillator: period "));
     Serial.print(period_s * 1000.0f, 3);
     Serial.print(F(" ms over "));

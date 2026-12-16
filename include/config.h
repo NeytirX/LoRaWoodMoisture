@@ -30,7 +30,7 @@
 // =============================================================================
 #define FIRMWARE_VERSION_MAJOR 1
 #define FIRMWARE_VERSION_MINOR 4
-#define FIRMWARE_VERSION_PATCH 2
+#define FIRMWARE_VERSION_PATCH 3
 
 // =============================================================================
 // POWER MANAGEMENT (AXP192 on T-Beam v1.1, AXP2101 on v1.2 - auto-detected)
@@ -87,11 +87,14 @@
 #define OSC_TIMEOUT_MS      180000   // no steady signal by then: nothing connected or above range.
                                      // Beech at 8% MC (~29 GOhm) ticks every ~21 s and needs
                                      // 4 edges, up to ~85 s.
-// Calibration R = OSC_CAL_A * T^OSC_CAL_B (R in Ohm, T = period in s). Defaults are
-// the design values, T = 2 ln3 * R * C with C = 330 pF; replace them with the
-// power-law fit to the bench test resistors.
-#define OSC_CAL_A           1.379e9f
+// Calibration R = OSC_CAL_A * (T - OSC_CAL_T0_S)^OSC_CAL_B (R in Ohm, T = period in s).
+// Fitted 2026-12-16 on the breadboard build to test resistors of 1 MOhm, 10 MOhm,
+// 100 MOhm and 1 GOhm (thesis Experimentation/data/oscillator_bench_2026-12-16.csv):
+// linear in T with a fixed switching delay T0, every point within 0.32%. A power law
+// without T0 missed the 1 GOhm point by 8%. Design values were A 1.379e9, B 1, T0 0.
+#define OSC_CAL_A           1.348e9f
 #define OSC_CAL_B           1.0f
+#define OSC_CAL_T0_S        40.06e-6f
 
 // Which front end produced the reading (LPP channel 9).
 #define FRONT_END_DIVIDER     0
