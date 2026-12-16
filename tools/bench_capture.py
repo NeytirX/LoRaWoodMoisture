@@ -29,8 +29,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SPECIES_HEADER = os.path.join(HERE, "..", "include", "wood_species_data.h")
 SPECIES_CODES = ["DF", "OAK", "ASH", "WAL", "BEE"]  # same order as species_data[]
 FRONT_ENDS = {"0": "divider", "1": "oscillator", "2": "none"}
-FIELDS = ["time", "specimen", "species", "seq", "firmware", "r_kohm", "front_end",
-          "adc_nonlinear", "node_mc", "meter_mc", "room_temp_c", "note"]
+FIELDS = ["time", "specimen", "species", "m0_label_g", "mass_g", "seq", "firmware", "r_kohm",
+          "front_end", "adc_nonlinear", "node_mc", "meter_mc", "meter_setting", "room_temp_c",
+          "note"]
 
 
 def load_species():
@@ -97,7 +98,8 @@ def main():
     if new_file:
         writer.writeheader()
 
-    specimen, code, room = "", "", ""
+    specimen, code, room, m0, mass, setting = "", "", "", "", "", ""
+    last_specimen = ""
     print("Ctrl+C to stop. Blank answer keeps the value in brackets.")
     while True:
         # No default for the ID: an Enter pressed by habit would file this
@@ -112,17 +114,26 @@ def main():
             print(f"  unknown species {code!r}")
             continue
         room = ask("room temperature C", room)
+        # Kept only when the same specimen is read again (e.g. moved to the
+        # oscillator); a new ID starts blank so no mass carries over by accident.
+        if specimen != last_specimen:
+            m0, mass = "", ""
+        last_specimen = specimen
+        m0 = ask("m0 from the bag label (g)", m0)
+        mass = ask("mass straight out of the bag (g)", mass)
         input("connect the NODE to the screws, then press Enter")
         f = next_reading(lines)
         _, fw, seq, r_kohm, fe, nonlinear, _, _, _ = f
         node_mc = mc_from_r(float(r_kohm), *species[code])
         print(f"  R = {float(r_kohm):,.1f} kOhm via {FRONT_ENDS.get(fe, fe)}"
               f"{', ADC NONLINEAR' if nonlinear == '1' else ''}; node MC ({code}) = {node_mc:.1f} %")
-        meter = ask("unclip the node, clip the METER: meter MC %")
+        meter = ask("unclip the node, read the METER: meter MC %")
+        setting = ask("meter material setting", setting)
         note = ask("note (optional)")
         writer.writerow({
             "time": datetime.datetime.now().isoformat(timespec="seconds"),
-            "specimen": specimen, "species": code, "seq": seq, "firmware": fw,
+            "specimen": specimen, "species": code, "m0_label_g": m0, "mass_g": mass,
+            "seq": seq, "firmware": fw, "meter_setting": setting,
             "r_kohm": r_kohm, "front_end": FRONT_ENDS.get(fe, fe),
             "adc_nonlinear": nonlinear, "node_mc": f"{node_mc:.2f}",
             "meter_mc": meter, "room_temp_c": room, "note": note,
