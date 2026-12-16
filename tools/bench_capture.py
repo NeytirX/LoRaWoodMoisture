@@ -100,8 +100,14 @@ def main():
     specimen, code, room = "", "", ""
     print("Ctrl+C to stop. Blank answer keeps the value in brackets.")
     while True:
-        specimen = ask("\nspecimen ID", specimen)
-        code = ask(f"species {'/'.join(SPECIES_CODES)}", code).upper()
+        # No default for the ID: an Enter pressed by habit would file this
+        # reading under the previous specimen.
+        specimen = ""
+        while not specimen:
+            specimen = ask("\nspecimen ID (typed every time)")
+        prefix = specimen.split("-")[0].upper()
+        code = ask(f"species {'/'.join(SPECIES_CODES)}",
+                   prefix if prefix in species else code).upper()
         if code not in species:
             print(f"  unknown species {code!r}")
             continue
