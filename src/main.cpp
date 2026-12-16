@@ -61,6 +61,9 @@ void execute_phase_radio_and_join();
 void execute_phase_measurement();
 bool execute_phase_build_payload();
 void execute_phase_uplink();
+#ifdef BENCH_MODE
+void print_bench_line();
+#endif
 
 // =============================================================================
 // RADIOLIB: SX1262 Radio + LoRaWAN Node
@@ -123,6 +126,9 @@ void setup() {
 #ifdef P2P_MODE
     DEBUG_PRINTLN(F("*** TEMPORARY P2P BENCH MODE - NOT LoRaWAN, NOT FOR DEPLOYMENT ***"));
 #endif
+#ifdef BENCH_MODE
+    DEBUG_PRINTLN(F("*** LAB BENCH MODE - NO RADIO, NOT FOR DEPLOYMENT ***"));
+#endif
 
     print_wakeup_reason();
 
@@ -178,6 +184,11 @@ void setup() {
     DEBUG_PRINTLN(F("[Phase] Sensor Init"));
     sensor_init();
 
+#ifdef BENCH_MODE
+    // Lab bench: no radio at all, the reading goes out over USB serial only.
+    execute_phase_measurement();
+    print_bench_line();
+#else
     execute_phase_radio_and_join();
 
     execute_phase_measurement();
@@ -185,6 +196,7 @@ void setup() {
     if (execute_phase_build_payload()) {
         execute_phase_uplink();
     }
+#endif
 
     // =====================================================================
     // PHASE 8: Deep Sleep
@@ -474,6 +486,31 @@ void execute_phase_measurement() {
     digitalWrite(MOISTURE_PROBE_POWER_PIN, LOW);
 }
 
+#ifdef BENCH_MODE
+// One machine-readable line per reading for scripts/bench_capture.py, printed
+// whatever DEBUG_MODE is. Fields: BENCH, firmware, reading number since cold
+// boot, resistance (kOhm), front end (FRONT_END_*), ADC nonlinear flag, MC on
+// the firmware's selected species, species index, ESP32 temperature (C).
+RTC_DATA_ATTR uint32_t bench_seq = 0;
+
+void print_bench_line() {
+    if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_UNDEFINED) bench_seq = 0;
+    bench_seq++;
+    Serial.print(F("BENCH,"));
+    Serial.print(FIRMWARE_VERSION_MAJOR); Serial.print('.');
+    Serial.print(FIRMWARE_VERSION_MINOR); Serial.print('.');
+    Serial.print(FIRMWARE_VERSION_PATCH); Serial.print(',');
+    Serial.print(bench_seq); Serial.print(',');
+    Serial.print(last_R_kOhms, 3); Serial.print(',');
+    Serial.print(last_front_end); Serial.print(',');
+    Serial.print(last_adc_nonlinear ? 1 : 0); Serial.print(',');
+    Serial.print(last_mc_indicated, 2); Serial.print(',');
+    Serial.print(selected_species_index); Serial.print(',');
+    Serial.println(last_esp_temp_c, 1);
+    Serial.flush();
+}
+#endif
+
 // PHASE 6: build the Cayenne LPP payload from the measured last_* globals. Returns
 // false (skip TX) when nothing qualified and the payload is empty.
 bool execute_phase_build_payload() {
@@ -719,6 +756,11 @@ void process_downlink(uint8_t *data, uint8_t len) {
 // BATTERY-AWARE SLEEP INTERVAL
 // =============================================================================
 uint32_t calculate_sleep_interval() {
+#ifdef BENCH_MODE
+    // Lab bench cadence: a fresh reading every BENCH_INTERVAL_SECONDS. No
+    // radio, so no fair-use floor and no battery multipliers.
+    return BENCH_INTERVAL_SECONDS;
+#endif
 #ifdef P2P_MODE
     // TEMPORARY demo cadence: the P2P bench build transmits every
     // P2P_DEMO_INTERVAL_SECONDS so a live demo shows fresh wood-MC readings

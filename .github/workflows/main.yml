@@ -47,5 +47,8 @@ jobs:
       - name: Build tbeam-p2p
         run: pio run -e tbeam-p2p
 
+      - name: Build bench
+        run: pio run -e bench
+
       - name: Run native unit tests
         run: pio test -e native
