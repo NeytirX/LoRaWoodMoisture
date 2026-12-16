@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 1240" width="1100" height="1240" role="img" aria-labelledby="t d" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+  <title id="t">Specimen measurement procedure</title>
+  <desc id="d">Software-side procedure for the laboratory readings with the bench build and tools/bench_capture.py: start, the daily 1 MOhm check, the per-specimen loop, and the move to the oscillator when the divider is out of range.</desc>
+  <rect width="1100" height="1240" fill="#191724"/>
+
+  <text x="40" y="46" fill="#e0def4" font-size="24" font-weight="700">Measuring the specimens · software side</text>
+  <text x="40" y="72" fill="#908caa" font-size="14">Bench build on the T-Beam, tools/bench_capture.py on the laptop. One CSV row per reading, saved as soon as it is entered.</text>
+
+  <!-- start -->
+  <rect x="30" y="95" width="1040" height="130" rx="10" fill="#1f1d2e"/>
+  <text x="50" y="124" fill="#f6c177" font-size="17" font-weight="700">1 · Start once</text>
+  <text x="50" y="148" fill="#e0def4" font-size="13">Board on USB and switched on. No serial monitor open (the port takes one program at a time). PowerShell:</text>
+  <rect x="50" y="160" width="1000" height="52" rx="6" fill="#26233a"/>
+  <g font-family="ui-monospace, 'Cascadia Mono', Consolas, monospace" font-size="13" fill="#9ccfd8">
+    <text x="64" y="181">cd "$HOME\Obsi\40-49 Studies\42 Master thesis\Experimentation\data"</text>
+    <text x="64" y="201">python "..\..\LoRaWoodMoisture\tools\bench_capture.py" COM5 readings_2026-12-16.csv</text>
+  </g>
+
+  <!-- check -->
+  <rect x="30" y="240" width="1040" height="96" rx="10" fill="#1f1d2e"/>
+  <text x="50" y="269" fill="#f6c177" font-size="17" font-weight="700">2 · First row: the check</text>
+  <g font-size="13" fill="#e0def4">
+    <text x="50" y="293">1 MΩ test resistor across the cables in the divider position. Specimen ID: <tspan fill="#9ccfd8" font-weight="700">CHECK-1M</tspan>, any species, meter value empty.</text>
+    <text x="50" y="315">Expect about <tspan font-weight="700">1,000 kΩ</tspan> on front end <tspan font-weight="700">divider</tspan>. Anything else: <tspan fill="#eb6f92" font-weight="700">stop, no wood until it is explained.</tspan></text>
+  </g>
+
+  <!-- loop -->
+  <rect x="30" y="352" width="1040" height="560" rx="10" fill="#1f1d2e"/>
+  <text x="50" y="381" fill="#f6c177" font-size="17" font-weight="700">3 · Each specimen</text>
+  <g font-size="12" font-weight="700" fill="#908caa">
+    <text x="50" y="408">#</text><text x="90" y="408">YOU DO</text><text x="560" y="408">THE SCRIPT ASKS · YOU TYPE</text>
+  </g>
+  <path d="M50 416 H1050" stroke="#403d52" stroke-width="1"/>
+  <g font-size="13" fill="#e0def4">
+    <text x="50" y="442" fill="#c4a7e7" font-weight="700">1</text>
+    <text x="90" y="442">Take the specimen out of its bag, weigh it at once</text>
+    <text x="560" y="442"><tspan font-weight="700">specimen ID</tspan>, typed every time, e.g. BEE-25-1</text>
+
+    <text x="50" y="474" fill="#c4a7e7" font-weight="700">2</text>
+    <text x="560" y="474">species: filled in from the ID → Enter</text>
+
+    <text x="50" y="506" fill="#c4a7e7" font-weight="700">3</text>
+    <text x="560" y="506">room temperature: kept → Enter unless it changed</text>
+
+    <text x="50" y="538" fill="#c4a7e7" font-weight="700">4</text>
+    <text x="90" y="538">Read the mass written on the bag</text>
+    <text x="560" y="538"><tspan font-weight="700">m0 from the bag label</tspan> (g)</text>
+
+    <text x="50" y="570" fill="#c4a7e7" font-weight="700">5</text>
+    <text x="90" y="570">The mass you just weighed</text>
+    <text x="560" y="570"><tspan font-weight="700">mass straight out of the bag</tspan> (g)</text>
+
+    <text x="50" y="602" fill="#c4a7e7" font-weight="700">6</text>
+    <text x="90" y="602">Screws in: 20 mm apart, at most 4 mm deep.</text>
+    <text x="90" y="620">Cables in the <tspan fill="#9ccfd8" font-weight="700">divider</tspan> position. Hands off.</text>
+    <text x="560" y="602">"connect the NODE … press Enter" → <tspan font-weight="700">Enter</tspan></text>
+
+    <text x="50" y="652" fill="#c4a7e7" font-weight="700">7</text>
+    <text x="90" y="652">Wait: seconds on the divider, up to ~3 min</text>
+    <text x="90" y="670">on the oscillator</text>
+    <text x="560" y="652">it shows R, the front end and the node's MC</text>
+
+    <text x="50" y="702" fill="#c4a7e7" font-weight="700">8</text>
+    <text x="90" y="702">Unclip. Testo pins beside the screw line,</text>
+    <text x="90" y="720">same grain direction. Read it.</text>
+    <text x="560" y="702"><tspan font-weight="700">meter MC %</tspan></text>
+
+    <text x="50" y="752" fill="#c4a7e7" font-weight="700">9</text>
+    <text x="90" y="752">Check the Testo's material setting</text>
+    <text x="560" y="752"><tspan font-weight="700">meter material setting</tspan>: kept from the last</text>
+    <text x="560" y="770">specimen, so check it fits this species</text>
+
+    <text x="50" y="802" fill="#c4a7e7" font-weight="700">10</text>
+    <text x="560" y="802">note: anything unusual, otherwise Enter → row saved</text>
+
+    <text x="50" y="834" fill="#c4a7e7" font-weight="700">11</text>
+    <text x="90" y="834">Specimen back in its bag, sealed</text>
+  </g>
+  <rect x="50" y="852" width="1000" height="44" rx="6" fill="#26233a"/>
+  <text x="66" y="879" fill="#908caa" font-size="13">Order: dry specimens first, then 15, 20, 25%; Douglas-fir first, beech last. Keep a specimen out of its bag as briefly as you can.</text>
+
+  <!-- branch -->
+  <rect x="30" y="928" width="1040" height="150" rx="10" fill="#1f1d2e" stroke="#eb6f92" stroke-width="1.5"/>
+  <text x="50" y="957" fill="#eb6f92" font-size="17" font-weight="700">If step 7 shows front end "none" or "ADC NONLINEAR"</text>
+  <g font-size="13" fill="#e0def4">
+    <text x="50" y="983">The wood is too dry for the divider. Finish that row (meter value, note "moved to osc"), then:</text>
+    <text x="70" y="1007">· move the cables to the <tspan fill="#9ccfd8" font-weight="700">oscillator</tspan> position (table below), nothing left in the divider position</text>
+    <text x="70" y="1029">· enter the <tspan font-weight="700">same specimen ID</tspan> again: the masses are kept for the same ID → Enter through them</text>
+    <text x="70" y="1051">· leave the meter value empty if you already entered it; a new ID always starts with blank masses</text>
+  </g>
+
+  <!-- cables -->
+  <rect x="30" y="1094" width="1040" height="130" rx="10" fill="#1f1d2e"/>
+  <text x="50" y="1123" fill="#f6c177" font-size="17" font-weight="700">Cable positions (two cables on the screws, X and Y, either screw)</text>
+  <g font-size="13" fill="#e0def4">
+    <text x="50" y="1151" fill="#908caa" font-weight="700">Position</text><text x="300" y="1151" fill="#908caa" font-weight="700">Cable X</text><text x="620" y="1151" fill="#908caa" font-weight="700">Cable Y</text>
+    <text x="50" y="1177" fill="#9ccfd8" font-weight="700">divider (wetter wood)</text><text x="300" y="1177">A0 row on the breadboard</text><text x="620" y="1177">any − rail hole</text>
+    <text x="50" y="1203" fill="#9ccfd8" font-weight="700">oscillator (drier wood)</text><text x="300" y="1203">d11 (pin 2, keep this cable short)</text><text x="620" y="1203">d10 (pin 1)</text>
+  </g>
+</svg>
