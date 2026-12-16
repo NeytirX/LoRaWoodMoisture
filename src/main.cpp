@@ -487,7 +487,7 @@ void execute_phase_measurement() {
 }
 
 #ifdef BENCH_MODE
-// One machine-readable line per reading for scripts/bench_capture.py, printed
+// One machine-readable line per reading for tools/bench_capture.py, printed
 // whatever DEBUG_MODE is. Fields: BENCH, firmware, reading number since cold
 // boot, resistance (kOhm), front end (FRONT_END_*), ADC nonlinear flag, MC on
 // the firmware's selected species, species index, ESP32 temperature (C).
