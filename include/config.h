@@ -30,7 +30,7 @@
 // =============================================================================
 #define FIRMWARE_VERSION_MAJOR 1
 #define FIRMWARE_VERSION_MINOR 4
-#define FIRMWARE_VERSION_PATCH 3
+#define FIRMWARE_VERSION_PATCH 4
 
 // =============================================================================
 // POWER MANAGEMENT (AXP192 on T-Beam v1.1, AXP2101 on v1.2 - auto-detected)
@@ -67,10 +67,13 @@
 // With the 16-bit ADS1115 there is no converter linearity knee to flag (unlike
 // the internal ESP32 ADC below). The low-confidence limit here is instead the
 // 100 kOhm divider itself losing sensitivity as the node approaches V_top
-// (3150 mV corresponds to R_wood ~2 MOhm at 3.3 V). Drives the same
-// adc_nonlinear flag (LPP channel 8). Provisional until the M2
-// precision-resistor ladder tunes it.
+// (3150 mV corresponds to R_wood ~2.7 MOhm with the constants below). Drives
+// the same adc_nonlinear flag (LPP channel 8).
 #define EXT_ADC_COMPRESSION_LIMIT_MV 3150.0f
+// The ADS1115 input sits in parallel with the wood. Fitted 2026-12-16 with
+// VCC_PROBE_VOLTAGE (thesis Experimentation/data/oscillator_bench_2026-12-16.csv);
+// it predicts the open-input node voltage within 2 mV. Datasheet order: ~6 MOhm.
+#define EXT_ADC_INPUT_IMPEDANCE_OHMS 5.71e6f
 
 // --- Relaxation oscillator (dry range, ~10 MOhm - 100 GOhm) ---
 // Second front end with its own probe input (docs/oscillator_schematic.svg):
@@ -101,10 +104,12 @@
 #define FRONT_END_OSCILLATOR  1
 #define FRONT_END_NONE        2      // neither in range: open circuit or above the oscillator's range
 
-#define R_PULLUP_OHMS      100000.0f  // Pull-up resistor value (Ohms). CRITICAL for accuracy.
+#define R_PULLUP_OHMS      99900.0f   // Pull-up resistor (Ohms), 99.9 kOhm on the multimeter (2026-12-16).
 #define ADC_MAX_READING    4095.0f    // 12-bit ADC max (ESP32)
-#define VCC_PROBE_VOLTAGE  3.3f       // Divider top voltage (probe power pin HIGH).
-                                      // Measure the pin under load and set this for best accuracy.
+#define VCC_PROBE_VOLTAGE  3.321f     // Divider top voltage (probe power pin HIGH), in ADS1115
+                                      // units: fitted 2026-12-16 with EXT_ADC_INPUT_IMPEDANCE_OHMS
+                                      // to 100 kOhm and 1 MOhm test resistors (the multimeter
+                                      // reads the rail at 3.302 V; the ADS1115 gain error is in here).
 #define ADC_SHORT_CIRCUIT_MV 5.0f     // Node below this (mV) = short / extremely wet
 // ESP32 ADC (11 dB) linearity knee. Above this node voltage the converter is
 // nonlinear and the divider R is compressed (the "silent zone"): readings are

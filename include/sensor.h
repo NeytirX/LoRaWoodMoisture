@@ -258,7 +258,14 @@ inline float read_wood_resistance_ohms(bool &adc_nonlinear) {
         Serial.println(F("[Sensor] Divider compressed near V_top — reading low-confidence (flagged)"));
     }
 
-    float R_wood = R_PULLUP_OHMS * (v_node_mv / (v_top_mv - v_node_mv));
+    // The divider sees the wood in parallel with the ADS1115 input; take the
+    // input back out. At or above the input impedance the wood is out of reach.
+    float R_parallel = R_PULLUP_OHMS * (v_node_mv / (v_top_mv - v_node_mv));
+    if (R_parallel >= EXT_ADC_INPUT_IMPEDANCE_OHMS) {
+        adc_nonlinear = true;
+        return 1.0e12f;
+    }
+    float R_wood = 1.0f / (1.0f / R_parallel - 1.0f / EXT_ADC_INPUT_IMPEDANCE_OHMS);
     return R_wood;
 }
 #else
