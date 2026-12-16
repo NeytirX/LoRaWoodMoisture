@@ -103,16 +103,18 @@
     <text x="790" y="224" fill="#eb6f92" font-weight="700">Left 12 is the hole numbered 12,</text>
     <text x="790" y="242" fill="#eb6f92" font-weight="700">a GND pin, not GPIO 12.</text>
     <text x="790" y="262" fill="#908caa">No power module on the board.</text>
-    <text x="790" y="290" fill="#e0def4" font-size="16" font-weight="700">Direction</text>
-    <text x="790" y="316" fill="#e0def4">Only the chip has one:</text>
-    <text x="790" y="334" fill="#e0def4">notch toward row 1, pin 1 in e10.</text>
-    <text x="790" y="352" fill="#908caa">Resistors and these capacitors</text>
-    <text x="790" y="370" fill="#908caa">go in either way round.</text>
-    <text x="790" y="412" fill="#e0def4" font-size="16" font-weight="700">Reading the codes</text>
-    <text x="790" y="438" fill="#908caa">331 = 33 + 1 zero = 330 pF</text>
-    <text x="790" y="456" fill="#908caa">104 = 10 + 4 zeros = 100 nF</text>
-    <text x="790" y="474" fill="#908caa">Unsure of a band? Measure it:</text>
-    <text x="790" y="492" fill="#908caa">the multimeter decides.</text>
+    <text x="790" y="282" fill="#eb6f92" font-weight="700">Bridge the two − rails with a wire:</text>
+    <text x="790" y="300" fill="#eb6f92" font-weight="700">a13 grounds the chip on the left one.</text>
+    <text x="790" y="330" fill="#e0def4" font-size="16" font-weight="700">Direction</text>
+    <text x="790" y="356" fill="#e0def4">Only the chip has one:</text>
+    <text x="790" y="374" fill="#e0def4">notch toward row 1, pin 1 in e10.</text>
+    <text x="790" y="392" fill="#908caa">Resistors and these capacitors</text>
+    <text x="790" y="410" fill="#908caa">go in either way round.</text>
+    <text x="790" y="452" fill="#e0def4" font-size="16" font-weight="700">Reading the codes</text>
+    <text x="790" y="478" fill="#908caa">331 = 33 + 1 zero = 330 pF</text>
+    <text x="790" y="496" fill="#908caa">104 = 10 + 4 zeros = 100 nF</text>
+    <text x="790" y="514" fill="#908caa">Unsure of a band? Measure it:</text>
+    <text x="790" y="532" fill="#908caa">the multimeter decides.</text>
   </g>
 
   <!-- parts table -->
