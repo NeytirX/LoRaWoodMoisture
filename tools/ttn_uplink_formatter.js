@@ -6,9 +6,14 @@
 // (resistance) uses, so it rejects the whole frame and every uplink arrives
 // without decoded fields.
 //
-// Decodes only the LPP types the sensor emits, with the same JSON keys as the
-// P2P receiver (receiver/src/main.cpp), so both data paths yield identical
-// fields. Channel numbers mirror LPP_CHANNEL_* in include/config.h.
+// fPort 2: the batched payload of the LoRaWAN build (include/uplink_batch.h,
+// docs/uplink_profiles.md): several readings per uplink, each with its age.
+// fPort 1: Cayenne LPP, one reading (older firmware). Decodes only the LPP
+// types the sensor emits, with the same JSON keys as the P2P receiver
+// (receiver/src/main.cpp). Channel numbers mirror LPP_CHANNEL_* in
+// include/config.h.
+//
+// Test: node tools/ttn_uplink_formatter.test.js
 
 var CHANNEL_KEYS = {
   1: "wood_mc",
@@ -27,7 +32,79 @@ function readInt16(b, i) {
   return v > 0x7fff ? v - 0x10000 : v;
 }
 
+// Unsigned field of n bits starting bit `off` (MSB first) after byte `start`.
+function readBits(b, start, off, n) {
+  var v = 0;
+  for (var k = 0; k < n; k++) {
+    var bit = off + k;
+    v = v * 2 + ((b[start + (bit >> 3)] >> (7 - (bit & 7))) & 1);
+  }
+  return v;
+}
+
+function signed(v, n) {
+  return v >= Math.pow(2, n - 1) ? v - Math.pow(2, n) : v;
+}
+
+var FRONT_ENDS = ["divider", "oscillator", "none"];
+
+function decodeBatch(input) {
+  var b = input.bytes;
+  if (b.length < 9) return { data: {}, errors: ["batch payload too short"] };
+  var interval = b[1], newestSeq = b[2], lag = b[3];
+  var recs = [];
+  var i = 4;
+  var r, mc, t, flags;
+  while (i < b.length) {
+    if (readBits(b, i, 0, 1) === 1) {
+      if (i + 5 > b.length) return { data: {}, errors: ["truncated full record"] };
+      r = readBits(b, i, 1, 16);
+      mc = readBits(b, i, 17, 10);
+      t = signed(readBits(b, i, 27, 8), 8);
+      flags = readBits(b, i, 35, 4);
+      i += 5;
+    } else {
+      if (recs.length === 0) return { data: {}, errors: ["delta record without a full one"] };
+      if (i + 3 > b.length) return { data: {}, errors: ["truncated delta record"] };
+      r += signed(readBits(b, i, 1, 10), 10);
+      mc += signed(readBits(b, i, 11, 7), 7);
+      if (t !== -128) t += signed(readBits(b, i, 18, 6), 6);
+      i += 3;
+    }
+    recs.push({ r: r, mc: mc, t: t, flags: flags });
+  }
+  var n = recs.length;
+  var recv = input.recvTime ? new Date(input.recvTime).getTime() : null;
+  var readings = [];
+  for (var j = 0; j < n; j++) {
+    var x = recs[j];
+    var age = (lag + (n - 1 - j)) * interval;
+    var out = {
+      seq: (newestSeq - (n - 1 - j) + 256) % 256,
+      minutes_before_uplink: age,
+      resistance_kohm: (x.r === 0 || x.r === 0xffff) ? null
+        : Math.pow(10, x.r / 6553.4 + 2) / 1000,
+      over_range: x.r === 0xffff,
+      wood_mc: x.mc === 1023 ? null : x.mc / 10,
+      wood_temp_c: x.t === -128 ? null : x.t / 2,
+      temp_fallback: x.flags & 1,
+      adc_nonlinear: (x.flags >> 1) & 1,
+      front_end: FRONT_ENDS[(x.flags >> 2) & 3] || "unknown"
+    };
+    if (recv !== null) out.time = new Date(recv - age * 60000).toISOString();
+    readings.push(out);
+  }
+  return {
+    data: {
+      battery_v: b[0] === 255 ? null : 2.5 + b[0] / 100,
+      interval_min: interval,
+      readings: readings
+    }
+  };
+}
+
 function decodeUplink(input) {
+  if (input.fPort === 2) return decodeBatch(input);
   var b = input.bytes;
   var data = {};
   var i = 0;
