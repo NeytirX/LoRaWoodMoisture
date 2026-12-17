@@ -80,24 +80,24 @@ static void test_full_record_after_flag_change_or_jump(void) {
 static void test_golden_payload(void) {
     Rec recs[2] = {rec(2.0e9f, 12.0f, 10.0f), rec(2.1e9f, 12.1f, 10.5f)};
     uint8_t out[16];
-    size_t n = encode(recs, 2, encode_battery(4.13f), 30, 7, out, sizeof(out));
-    TEST_ASSERT_EQUAL(11, n);
+    size_t n = encode(recs, 2, encode_battery(4.13f), 30, 7, 0, out, sizeof(out));
+    TEST_ASSERT_EQUAL(12, n);
     // r(2e9) = round((9.30103 - 2) * 6553.4) = 47847 = 0xBAE7
     TEST_ASSERT_EQUAL_UINT16(47847, recs[0].r);
-    const uint8_t expected[11] = {
-        163, 30, 7,
+    const uint8_t expected[12] = {
+        163, 30, 7, 0,
         0xDD, 0x73, 0x8F, 0x02, 0x88,      // 1|BAE7|MC 120|T 20|flags 0100|0
         0x11, 0x40, 0x41                   // 0|dR 138|dMC 1|dT 1
     };
     TEST_ASSERT_EQUAL(138, recs[1].r - recs[0].r);
-    TEST_ASSERT_EQUAL_UINT8_ARRAY(expected, out, 11);
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(expected, out, 12);
 }
 
 static void test_negative_deltas_wrap_twos_complement(void) {
     Rec recs[2] = {rec(2.0e9f, 12.0f, 10.0f), rec(1.9e9f, 11.9f, 9.5f)};
     uint8_t out[16];
-    TEST_ASSERT_EQUAL(11, encode(recs, 2, 0, 30, 0, out, sizeof(out)));
-    uint32_t v = ((uint32_t)out[8] << 16) | ((uint32_t)out[9] << 8) | out[10];
+    TEST_ASSERT_EQUAL(12, encode(recs, 2, 0, 30, 0, 0, out, sizeof(out)));
+    uint32_t v = ((uint32_t)out[9] << 16) | ((uint32_t)out[10] << 8) | out[11];
     int dr = (v >> 13) & 0x3FF; if (dr & 0x200) dr -= 0x400;
     int dmc = (v >> 6) & 0x7F; if (dmc & 0x40) dmc -= 0x80;
     int dt = v & 0x3F; if (dt & 0x20) dt -= 0x40;
@@ -110,10 +110,10 @@ static void test_encode_refuses_overflow_and_trims_oldest(void) {
     Rec recs[20];
     for (int i = 0; i < 20; i++) recs[i] = rec(2.0e9f + i * 1.0e7f, 12.0f, 10.0f);
     uint8_t out[64];
-    TEST_ASSERT_EQUAL(0, encode(recs, 20, 0, 30, 0, out, 48));
-    size_t k = newest_that_fit(recs, 20, 48);       // 3 + 5 + 3*(k-1) <= 48
+    TEST_ASSERT_EQUAL(0, encode(recs, 20, 0, 30, 0, 0, out, 48));
+    size_t k = newest_that_fit(recs, 20, 48);       // 4 + 5 + 3*(k-1) <= 48
     TEST_ASSERT_EQUAL(14, k);
-    TEST_ASSERT_EQUAL(47, encode(recs + 20 - k, k, 0, 30, 0, out, 48));
+    TEST_ASSERT_EQUAL(48, encode(recs + 20 - k, k, 0, 30, 0, 0, out, 48));
 }
 
 // ---------------------------------------------------------------------------
@@ -145,28 +145,87 @@ static void test_ledger_ring_overwrites_oldest(void) {
 }
 
 // ---------------------------------------------------------------------------
-// Schedule: 30 min readings, 120 min day uplinks, day 07-20, capacity 14
+// Schedule: day 07-20, 4 readings per day uplink
 // ---------------------------------------------------------------------------
 
 static void test_due_day_every_two_hours(void) {
-    TEST_ASSERT_FALSE(uplink_due(true, 10, 7, 20, false, 3, 30, 120, 14));
-    TEST_ASSERT_TRUE(uplink_due(true, 10, 7, 20, false, 4, 30, 120, 14));
+    TEST_ASSERT_FALSE(uplink_due(true, 10, 7, 20, false, 3, 4, false));
+    TEST_ASSERT_TRUE(uplink_due(true, 10, 7, 20, false, 4, 4, false));
 }
 
 static void test_due_first_day_wake_flushes_night(void) {
-    TEST_ASSERT_TRUE(uplink_due(true, 7, 7, 20, true, 9, 30, 120, 14));
-    TEST_ASSERT_FALSE(uplink_due(true, 7, 7, 20, true, 0, 30, 120, 14));
+    TEST_ASSERT_TRUE(uplink_due(true, 7, 7, 20, true, 1, 4, false));
+    TEST_ASSERT_FALSE(uplink_due(true, 7, 7, 20, true, 0, 4, false));
 }
 
 static void test_due_night_only_when_full(void) {
-    TEST_ASSERT_FALSE(uplink_due(true, 23, 7, 20, false, 13, 30, 120, 14));
-    TEST_ASSERT_TRUE(uplink_due(true, 3, 7, 20, false, 14, 30, 120, 14));
-    TEST_ASSERT_FALSE(uplink_due(true, 20, 7, 20, false, 4, 30, 120, 14));   // 20:00 is night
+    TEST_ASSERT_FALSE(uplink_due(true, 23, 7, 20, false, 13, 4, false));
+    TEST_ASSERT_TRUE(uplink_due(true, 3, 7, 20, false, 14, 4, true));
+    TEST_ASSERT_FALSE(uplink_due(true, 20, 7, 20, false, 4, 4, false));   // 20:00 is night
 }
 
 static void test_due_without_clock_uses_day_rule(void) {
-    TEST_ASSERT_TRUE(uplink_due(false, 0, 7, 20, false, 4, 30, 120, 14));
-    TEST_ASSERT_FALSE(uplink_due(false, 0, 7, 20, false, 3, 30, 120, 14));
+    TEST_ASSERT_TRUE(uplink_due(false, 0, 7, 20, false, 4, 4, false));
+    TEST_ASSERT_FALSE(uplink_due(false, 0, 7, 20, false, 3, 4, false));
+}
+
+// ---------------------------------------------------------------------------
+// Batch selection (cap 48 B: 14 delta readings)
+// ---------------------------------------------------------------------------
+
+static const size_t RING = 64;
+static Rec g_ring[RING];
+static Rec g_out[RING];
+
+static void fill_ring(uint32_t total) {
+    for (uint32_t i = 0; i < total; i++)
+        g_ring[i % RING] = rec(2.0e9f + (float)(i % 50) * 1.0e6f, 12.0f, 10.0f);
+}
+
+static void test_pick_sends_unsent_with_repeat(void) {
+    fill_ring(12);
+    Pick p = pick_batch(g_ring, RING, 12, 8, 4, 48, g_out);   // 4 new, 4 repeated
+    TEST_ASSERT_EQUAL_UINT32(4, p.first);
+    TEST_ASSERT_EQUAL(8, p.count);
+    TEST_ASSERT_EQUAL_UINT32(12, p.sent);
+}
+
+static void test_pick_trims_repeat_before_new(void) {
+    fill_ring(30);
+    Pick p = pick_batch(g_ring, RING, 30, 18, 4, 48, g_out);  // 12 new + 4 repeat > 14
+    TEST_ASSERT_EQUAL_UINT32(16, p.first);
+    TEST_ASSERT_EQUAL(14, p.count);
+    TEST_ASSERT_EQUAL_UINT32(30, p.sent);
+}
+
+static void test_pick_backlog_sends_oldest_first(void) {
+    fill_ring(40);
+    Pick p = pick_batch(g_ring, RING, 40, 10, 4, 48, g_out);  // 30 unsent
+    TEST_ASSERT_EQUAL_UINT32(10, p.first);
+    TEST_ASSERT_EQUAL(14, p.count);
+    TEST_ASSERT_EQUAL_UINT32(24, p.sent);
+    TEST_ASSERT_EQUAL_UINT16(g_ring[10].r, g_out[0].r);
+}
+
+static void test_pick_skips_readings_lost_from_ring(void) {
+    fill_ring(100);
+    Pick p = pick_batch(g_ring, RING, 100, 5, 4, 48, g_out);  // 0..35 overwritten
+    TEST_ASSERT_EQUAL_UINT32(36, p.first);
+    TEST_ASSERT_EQUAL_UINT32(50, p.sent);
+}
+
+static void test_pick_nothing_unsent(void) {
+    fill_ring(10);
+    Pick p = pick_batch(g_ring, RING, 10, 10, 4, 48, g_out);
+    TEST_ASSERT_EQUAL(0, p.count);
+    TEST_ASSERT_EQUAL_UINT32(10, p.sent);
+}
+
+static void test_batch_full_threshold(void) {
+    fill_ring(30);
+    Rec scratch[RING];
+    TEST_ASSERT_FALSE(batch_full(g_ring, RING, 13, 0, 48, scratch));   // 45 B + 3 B fits
+    TEST_ASSERT_TRUE(batch_full(g_ring, RING, 14, 0, 48, scratch));   // 48 B + 3 B does not
 }
 
 int main(int, char**) {
@@ -187,5 +246,11 @@ int main(int, char**) {
     RUN_TEST(test_due_first_day_wake_flushes_night);
     RUN_TEST(test_due_night_only_when_full);
     RUN_TEST(test_due_without_clock_uses_day_rule);
+    RUN_TEST(test_pick_sends_unsent_with_repeat);
+    RUN_TEST(test_pick_trims_repeat_before_new);
+    RUN_TEST(test_pick_backlog_sends_oldest_first);
+    RUN_TEST(test_pick_skips_readings_lost_from_ring);
+    RUN_TEST(test_pick_nothing_unsent);
+    RUN_TEST(test_batch_full_threshold);
     return UNITY_END();
 }

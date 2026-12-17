@@ -5,9 +5,11 @@
 // it on the host (pio test -e native). main.cpp owns all state and hardware.
 //
 // Packed payload v1, sent on fPort UB_FPORT:
-//   header 3 B   battery code, reading interval [min], sequence of newest reading (mod 256)
-//   records      oldest first; readings are evenly spaced by the interval, the
-//                newest was taken just before the uplink
+//   header 4 B   battery code ((V - 2.5) * 100, 255 = none), reading interval [min],
+//                sequence number of the newest record (mod 256, to drop repeats),
+//                readings taken since the newest record (0 unless a backlog)
+//   records      oldest first, evenly spaced by the interval; the newest one was
+//                taken lag readings before the uplink's own reading
 //   full  5 B    1 | R 16 | MC 10 | T 8 | flags 4 | 0          (bits, MSB first)
 //   delta 3 B    0 | dR 10 | dMC 7 | dT 6                       (signed, vs previous record)
 //   R     log10(R/ohm) from 2 to 12 in 65534 steps (~0.035 % each); 0 = no reading,
@@ -29,7 +31,7 @@
 namespace ub {
 
 static const uint8_t  UB_FPORT        = 2;
-static const size_t   UB_HEADER       = 3;
+static const size_t   UB_HEADER       = 4;
 static const size_t   UB_FULL         = 5;
 static const size_t   UB_DELTA        = 3;
 static const uint16_t UB_R_NONE       = 0x0000;
@@ -114,12 +116,13 @@ inline size_t encoded_size(const Rec* recs, size_t n) {
 
 // Writes the payload; returns its length, or 0 if it does not fit in cap bytes.
 inline size_t encode(const Rec* recs, size_t n, uint8_t battery, uint8_t interval_min,
-                     uint8_t newest_seq, uint8_t* out, size_t cap) {
+                     uint8_t newest_seq, uint8_t lag, uint8_t* out, size_t cap) {
     if (n == 0 || encoded_size(recs, n) > cap) return 0;
     size_t p = 0;
     out[p++] = battery;
     out[p++] = interval_min;
     out[p++] = newest_seq;
+    out[p++] = lag;
     for (size_t i = 0; i < n; i++) {
         const Rec& b = recs[i];
         if (i > 0 && delta_fits(recs[i - 1], b)) {
@@ -190,20 +193,80 @@ inline void ledger_shift(Ledger& l, int64_t delta_s) {
         if (l.ms[i]) l.t[i] = (uint32_t)((int64_t)l.t[i] + delta_s);
 }
 
-// Is an uplink due at this wake? unsent = readings not yet sent once.
-//   clock unknown : every day_uplink_min, around the clock
-//   day           : every day_uplink_min, and at the first day wake (the night bundle)
-//   night         : only when the unsent readings would no longer fit one uplink
+// Is an uplink due at this wake?
+//   unsent      readings not yet sent once
+//   per_uplink  readings collected per day uplink interval
+//   batch_full  the unsent readings fill an uplink (one more would not fit)
+//   clock unknown : every per_uplink readings, around the clock
+//   day           : every per_uplink readings, and at the first day wake (the night bundle)
+//   night         : only when the batch is full
 inline bool uplink_due(bool clock_known, int local_hour, int day_start, int day_end,
-                       bool first_day_wake, size_t unsent, size_t reading_min,
-                       size_t day_uplink_min, size_t capacity) {
+                       bool first_day_wake, size_t unsent, size_t per_uplink, bool batch_full) {
     if (unsent == 0) return false;
-    size_t per_uplink = day_uplink_min / reading_min;
     if (per_uplink == 0) per_uplink = 1;
-    if (!clock_known) return unsent >= per_uplink;
+    if (!clock_known) return unsent >= per_uplink || batch_full;
     bool day = local_hour >= day_start && local_hour < day_end;
-    if (!day) return unsent >= capacity;
-    return first_day_wake || unsent >= per_uplink;
+    if (!day) return batch_full;
+    return first_day_wake || unsent >= per_uplink || batch_full;
+}
+
+// Readings are numbered from 0 since cold boot; reading n sits in
+// ring[n % ring_n]. Readings below `sent` went out at least once.
+inline const Rec& ring_at(const Rec* ring, size_t ring_n, uint32_t seq) {
+    return ring[seq % ring_n];
+}
+
+// Oldest reading still held in the ring.
+inline uint32_t ring_oldest(size_t ring_n, uint32_t total) {
+    return total > ring_n ? total - (uint32_t)ring_n : 0;
+}
+
+// True when the unsent readings fill an uplink of cap bytes (one more delta
+// record would not fit).
+inline bool batch_full(const Rec* ring, size_t ring_n, uint32_t total, uint32_t sent,
+                       size_t cap, Rec* scratch) {
+    uint32_t from = sent < ring_oldest(ring_n, total) ? ring_oldest(ring_n, total) : sent;
+    size_t n = total - from;
+    for (size_t i = 0; i < n; i++) scratch[i] = ring_at(ring, ring_n, from + i);
+    return n > 0 && encoded_size(scratch, n) + UB_DELTA > cap;
+}
+
+struct Pick {
+    uint32_t first;     // sequence number of out[0]
+    size_t count;       // readings copied to out
+    uint32_t sent;      // new value of `sent` once the uplink went out
+};
+
+// Choose the readings for one uplink of cap bytes and copy them to out
+// (oldest first). If all unsent readings fit, send them all, preceded by up
+// to `repeat` already sent ones as far as they fit. If they do not fit (a
+// backlog), send the oldest unsent ones that fit and leave the rest.
+inline Pick pick_batch(const Rec* ring, size_t ring_n, uint32_t total, uint32_t sent,
+                       size_t repeat, size_t cap, Rec* out) {
+    Pick p = {0, 0, sent};
+    uint32_t oldest = ring_oldest(ring_n, total);
+    uint32_t first_unsent = sent < oldest ? oldest : sent;
+    if (first_unsent >= total) return p;
+    uint32_t from = first_unsent >= oldest + repeat ? first_unsent - (uint32_t)repeat : oldest;
+    size_t n = total - from;
+    for (size_t i = 0; i < n; i++) out[i] = ring_at(ring, ring_n, from + i);
+    size_t k = newest_that_fit(out, n, cap);
+    if (k >= total - first_unsent) {
+        p.first = total - (uint32_t)k;
+        p.count = k;
+        p.sent = total;
+        if (k < n) for (size_t i = 0; i < k; i++) out[i] = out[n - k + i];
+        return p;
+    }
+    // Backlog: oldest unsent first.
+    n = total - first_unsent;
+    for (size_t i = 0; i < n; i++) out[i] = ring_at(ring, ring_n, first_unsent + i);
+    k = 0;
+    while (k < n && encoded_size(out, k + 1) <= cap) k++;
+    p.first = first_unsent;
+    p.count = k;
+    p.sent = first_unsent + (uint32_t)k;
+    return p;
 }
 
 } // namespace ub
