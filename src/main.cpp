@@ -22,6 +22,16 @@
 #include "sensor.h"
 #include <CayenneLPP.h>
 
+// The LoRaWAN deployment build measures every reading interval and sends the
+// readings in batches (docs/uplink_profiles.md). The P2P and bench builds keep
+// one reading per cycle.
+#if !defined(P2P_MODE) && !defined(BENCH_MODE)
+#define BATCH_UPLINK 1
+#include <sys/time.h>
+#include <time.h>
+#include "uplink_batch.h"
+#endif
+
 #ifdef P2P_MODE
 // === TEMPORARY bench bring-up only - NOT a deployment path ===================
 // Shared raw-LoRa wire format with the Heltec receiver. Pulled from
@@ -57,12 +67,24 @@ uint32_t calculate_sleep_interval();
 // not continue past them. build_payload is the one real branch: it reports whether a
 // payload was produced, so setup() skips the uplink when it is empty.
 void execute_phase_pmic_and_battery();
-void execute_phase_radio_and_join();
+#ifndef BENCH_MODE
+void execute_phase_radio_and_join();   // the bench build has no radio
+#endif
 void execute_phase_measurement();
+#ifdef P2P_MODE
 bool execute_phase_build_payload();
 void execute_phase_uplink();
+#endif
 #ifdef BENCH_MODE
 void print_bench_line();
+#endif
+#ifdef BATCH_UPLINK
+void batch_store_reading();
+void batch_schedule_next(uint32_t interval_s);
+uint32_t batch_seconds_to_next_slot();
+bool batch_uplink_due(bool cold_boot);
+void batch_record_join_airtime();
+void batch_send();
 #endif
 
 // =============================================================================
@@ -84,6 +106,24 @@ LoRaWANNode* node = nullptr;
 RTC_DATA_ATTR uint32_t current_interval_seconds = NORMAL_SEND_INTERVAL_SECONDS;
 RTC_DATA_ATTR uint8_t join_retry_count = 0;
 RTC_DATA_ATTR uint8_t selected_species_index = SELECTED_WOOD_SPECIES_INDEX;
+
+#ifdef BATCH_UPLINK
+// Batched readings (include/uplink_batch.h). Reading n since cold boot sits in
+// batch_ring[n % BATCH_RING]; readings below batch_sent went out at least once.
+static const size_t BATCH_RING = 64;           // 32 h at 30 min readings
+static const size_t BATCH_FOPTS_RESERVE = 3;   // room for MAC commands
+RTC_DATA_ATTR ub::Rec batch_ring[BATCH_RING];
+RTC_DATA_ATTR uint32_t batch_total = 0;
+RTC_DATA_ATTR uint32_t batch_sent = 0;
+RTC_DATA_ATTR bool batch_first_uplink_done = false;  // first uplink after cold boot
+RTC_DATA_ATTR int16_t batch_day_done_yday = -1;      // local day of the last day uplink
+RTC_DATA_ATTR bool batch_clock_synced = false;
+RTC_DATA_ATTR time_t batch_last_sync = 0;
+RTC_DATA_ATTR time_t batch_next_slot = 0;            // time of the next reading
+RTC_DATA_ATTR ub::Ledger batch_ledger;               // airtime of the last 24 h
+static ub::Rec batch_scratch[BATCH_RING];
+static ub::Pick batch_pick;
+#endif
 
 // =============================================================================
 // PAYLOAD & SENSOR DATA
@@ -131,6 +171,12 @@ void setup() {
 #endif
 
     print_wakeup_reason();
+
+#ifdef BATCH_UPLINK
+    // The RTC clock survives deep sleep; the TZ rule lives in RAM and does not.
+    setenv("TZ", LOCAL_TZ, 1);
+    tzset();
+#endif
 
     // --- Watchdog Timer ---
     // (timeout, bool) is the Arduino-ESP32 v2.x signature - pins us to the
@@ -188,7 +234,7 @@ void setup() {
     // Lab bench: no radio at all, the reading goes out over USB serial only.
     execute_phase_measurement();
     print_bench_line();
-#else
+#elif defined(P2P_MODE)
     execute_phase_radio_and_join();
 
     execute_phase_measurement();
@@ -196,12 +242,27 @@ void setup() {
     if (execute_phase_build_payload()) {
         execute_phase_uplink();
     }
+#else
+    // Measure first: the radio only starts when an uplink is due, and a slow
+    // oscillator reading (minutes) does not delay the schedule, which runs on
+    // the clock (batch_next_slot).
+    execute_phase_measurement();
+    batch_store_reading();
+    batch_schedule_next(calculate_sleep_interval());
+    if (batch_uplink_due(cold_boot)) {
+        execute_phase_radio_and_join();
+        batch_send();
+    }
 #endif
 
     // =====================================================================
     // PHASE 8: Deep Sleep
     // =====================================================================
+#ifdef BATCH_UPLINK
+    uint32_t sleep_seconds = batch_seconds_to_next_slot();
+#else
     uint32_t sleep_seconds = calculate_sleep_interval();
+#endif
     DEBUG_PRINT(F("[Sleep] Entering deep sleep for "));
     DEBUG_PRINT(sleep_seconds);
     DEBUG_PRINTLN(F(" seconds"));
@@ -259,6 +320,7 @@ void execute_phase_pmic_and_battery() {
     #endif
 }
 
+#ifndef BENCH_MODE
 // REGION DETECTION + PHASE 3: pick the band from NVS, construct the node, init the
 // radio, and join/restore the LoRaWAN session (or drive the TEMPORARY P2P bring-up
 // path). Aborts (short retry sleep on radio-init/join failure, extended sleep once
@@ -314,8 +376,8 @@ void execute_phase_radio_and_join() {
         DEBUG_PRINT(F("[Radio] Init FAILED, code: "));
         DEBUG_PRINTLN(state);
         DEBUG_PRINTLN(F("Check wiring: CS=18, DIO1=33, RST=23, BUSY=32"));
-        // Sleep and retry on next wake
-        deep_sleep_with_timer(LORAWAN_JOIN_RETRY_SLEEP_SECONDS);
+        // The reading is stored; retry at the next reading slot.
+        deep_sleep_with_timer(batch_seconds_to_next_slot());
         return; // won't reach here after deep_sleep_start
     }
     DEBUG_PRINTLN(F("[Radio] SX1262 initialized OK"));
@@ -363,6 +425,7 @@ void execute_phase_radio_and_join() {
     } else if (state == RADIOLIB_LORAWAN_NEW_SESSION) {
         DEBUG_PRINTLN(F("[LoRaWAN] New session - fresh join successful!"));
         join_retry_count = 0;
+        batch_record_join_airtime();
 
         // Save the new nonces to NVS (they only change on join)
         uint8_t* noncesPtr = node->getBufferNonces();
@@ -373,6 +436,7 @@ void execute_phase_radio_and_join() {
         DEBUG_PRINT(F("[LoRaWAN] Activation FAILED, code: "));
         DEBUG_PRINTLN(state);
         join_retry_count++;
+        batch_record_join_airtime();
 
         // A sent JoinRequest advanced DevNonce even though no JoinAccept came
         // back. Save it before deep sleep wipes RAM, or every retry resends the
@@ -387,21 +451,18 @@ void execute_phase_radio_and_join() {
                           | (noncesPtr[RADIOLIB_LORAWAN_NONCES_DEV_NONCE + 1] << 8)));
         }
 
-        if (join_retry_count >= LORAWAN_JOIN_MAX_RETRIES) {
-            DEBUG_PRINTLN(F("[LoRaWAN] Max join retries reached. Extended sleep."));
-            join_retry_count = 0;  // Reset for next cycle
-            deep_sleep_with_timer(LORAWAN_JOIN_RETRY_SLEEP_SECONDS * 5);
-        } else {
-            DEBUG_PRINT(F("[LoRaWAN] Join attempt "));
-            DEBUG_PRINT(join_retry_count);
-            DEBUG_PRINT(F("/"));
-            DEBUG_PRINTLN(LORAWAN_JOIN_MAX_RETRIES);
-            deep_sleep_with_timer(LORAWAN_JOIN_RETRY_SLEEP_SECONDS);
-        }
+        // The reading is stored. Retry at the next reading slot that has an
+        // uplink due, not after 30 s: each JoinRequest costs airtime, and the
+        // ledger counts it against the daily budget.
+        DEBUG_PRINT(F("[LoRaWAN] Join attempt "));
+        DEBUG_PRINT(join_retry_count);
+        DEBUG_PRINTLN(F(" failed, retry at a later reading slot"));
+        deep_sleep_with_timer(batch_seconds_to_next_slot());
         return;
     }
 #endif // P2P_MODE (LoRaWAN join/restore is the #else deployment path)
 }
+#endif // BENCH_MODE
 
 // PHASE 5: power the probe, measure resistance / indicated MC / temperature, apply
 // the temperature correction, and re-read the battery for the payload. Results land
@@ -511,6 +572,7 @@ void print_bench_line() {
 }
 #endif
 
+#ifdef P2P_MODE
 // PHASE 6: build the Cayenne LPP payload from the measured last_* globals. Returns
 // false (skip TX) when nothing qualified and the payload is empty.
 bool execute_phase_build_payload() {
@@ -564,7 +626,6 @@ bool execute_phase_build_payload() {
 // PHASE 7: transmit — LoRaWAN uplink + downlink handling on the deployment path, or
 // a raw P2P frame on the TEMPORARY bench path.
 void execute_phase_uplink() {
-#ifdef P2P_MODE
         // === TEMPORARY P2P TRANSMIT - NOT LoRaWAN ============================
         // Wrap the freshly measured Cayenne LPP in the bench frame envelope and
         // send it raw to the Heltec receiver. No join, no downlink, no ACK.
@@ -590,74 +651,251 @@ void execute_phase_uplink() {
             DEBUG_PRINT(F("[TX] P2P transmit FAILED, code: "));
             DEBUG_PRINTLN(txResult);
         }
-#else
-        DEBUG_PRINTLN(F("[Phase] LoRaWAN Uplink"));
-        esp_task_wdt_reset();
-
-        uint8_t downlinkPayload[256];
-        size_t downlinkLen = sizeof(downlinkPayload);
-
-        // sendReceive: sends uplink on fPort 1, receives any downlink
-        // Returns: RADIOLIB_ERR_NONE (no downlink), >0 (downlink fPort),
-        //          or negative error code
-        // Fixed data rate, ADR off (LORAWAN_UPLINK_DATARATE in config.h). Set
-        // before every uplink so a restored session cannot carry another rate.
-        node->setADR(false);
-        node->setDatarate(LORAWAN_UPLINK_DATARATE);
-
-        LoRaWANEvent_t evUp = {};             // filled by RadioLib with what it sent
-        int txResult = node->sendReceive(
-            lpp.getBuffer(), lpp.getSize(),  // uplink data
-            1,                                // fPort = 1
-            downlinkPayload, &downlinkLen,    // downlink buffer
-            false, &evUp                      // unconfirmed; report the uplink
-        );
-
-        if (txResult >= 0) {
-            DEBUG_PRINTLN(F("[TX] Uplink successful!"));
-            // RadioLib's own record of the uplink, to compare with what the
-            // network server saw (or did not see) for the same FCnt.
-            DEBUG_PRINT(F("[TX] DR "));
-            DEBUG_PRINT(evUp.datarate);
-            DEBUG_PRINT(F(", "));
-            DEBUG_PRINT(String(evUp.freq, 3));
-            DEBUG_PRINT(F(" MHz, "));
-            DEBUG_PRINT(evUp.power);
-            DEBUG_PRINT(F(" dBm, FCnt "));
-            DEBUG_PRINTLN(evUp.fCnt);
-
-            // Check for downlink
-            if (txResult > 0 && downlinkLen > 0) {
-                DEBUG_PRINT(F("[RX] Downlink on fPort "));
-                DEBUG_PRINT(txResult);
-                DEBUG_PRINT(F(", "));
-                DEBUG_PRINT(downlinkLen);
-                DEBUG_PRINTLN(F(" bytes"));
-                process_downlink(downlinkPayload, downlinkLen);
-            }
-
-            // Save session after successful TX (frame counters updated)
-            uint8_t* sessionPtr = node->getBufferSession();
-            if (sessionPtr != nullptr) {
-                session_save_rtc(sessionPtr, RADIOLIB_LORAWAN_SESSION_BUF_SIZE);
-            }
-            // Also save nonces in case they were updated
-            uint8_t* noncesPtr2 = node->getBufferNonces();
-            if (noncesPtr2 != nullptr) {
-                session_save_nonces(noncesPtr2, RADIOLIB_LORAWAN_NONCES_BUF_SIZE);
-            }
-        } else {
-            DEBUG_PRINT(F("[TX] Uplink FAILED, code: "));
-            DEBUG_PRINTLN(txResult);
-
-            // On TX failure, still save session to preserve frame counter
-            uint8_t* sessionPtr = node->getBufferSession();
-            if (sessionPtr != nullptr) {
-                session_save_rtc(sessionPtr, RADIOLIB_LORAWAN_SESSION_BUF_SIZE);
-            }
-        }
-#endif // P2P_MODE transmit branch
     }
+#endif // P2P_MODE
+
+#ifdef BATCH_UPLINK
+// =============================================================================
+// BATCHED UPLINKS (LoRaWAN build; docs/uplink_profiles.md)
+// =============================================================================
+
+// Spreading factor of the fixed uplink data rate (EU868 and EU433 at 125 kHz).
+static uint8_t batch_sf() {
+    return (uint8_t)(12 - LORAWAN_UPLINK_DATARATE);
+}
+
+// Payload bytes for one uplink at the fixed data rate, minus room for MAC
+// commands. Same limits on EU868 and EU433 (DR0-2: 51 B, DR3: 115 B, DR4-5: 242 B).
+static size_t batch_cap() {
+    static const uint8_t max_payload[6] = {51, 51, 51, 115, 242, 242};
+    uint8_t dr = LORAWAN_UPLINK_DATARATE > 5 ? 5 : LORAWAN_UPLINK_DATARATE;
+    return max_payload[dr] - BATCH_FOPTS_RESERVE;
+}
+
+static size_t batch_per_uplink() {
+    uint32_t n = (uint32_t)DAY_UPLINK_INTERVAL_MIN * 60 / current_interval_seconds;
+    return n == 0 ? 1 : n;
+}
+
+// Store this wake's reading in the RTC ring.
+void batch_store_reading() {
+    // MC is invalid when the resistance was (indicated MC < 0); the corrected
+    // value is clamped to 0..100 and would hide that.
+    float mc = last_mc_indicated < 0 ? -1.0f : last_mc_corrected;
+    ub::Rec r = ub::make_rec(last_R_kOhms * 1000.0f, mc, !last_wood_temp_fallback,
+                             last_wood_temp_c, last_wood_temp_fallback,
+                             last_adc_nonlinear, last_front_end);
+    batch_ring[batch_total % BATCH_RING] = r;
+    batch_total++;
+    DEBUG_PRINT(F("[Batch] Reading #"));
+    DEBUG_PRINT(batch_total - 1);
+    DEBUG_PRINT(F(" stored, unsent "));
+    uint32_t oldest = ub::ring_oldest(BATCH_RING, batch_total);
+    DEBUG_PRINTLN(batch_total - (batch_sent > oldest ? batch_sent : oldest));
+}
+
+// Advance the reading schedule by one interval. Slots run on the RTC clock, so
+// a measurement that took minutes does not push later readings back.
+void batch_schedule_next(uint32_t interval_s) {
+    time_t now = time(nullptr);
+    if (batch_next_slot == 0 || batch_next_slot + (time_t)interval_s <= now + 10) {
+        batch_next_slot = now + interval_s;     // first wake, or slots were missed
+    } else {
+        batch_next_slot += interval_s;
+    }
+}
+
+uint32_t batch_seconds_to_next_slot() {
+    time_t d = batch_next_slot - time(nullptr);
+    return d < 10 ? 10 : (uint32_t)d;
+}
+
+// Log a JoinRequest's airtime in the 24 h ledger (it counts for fair use).
+void batch_record_join_airtime() {
+    uint32_t ms = node ? (uint32_t)node->getLastToA() : 0;
+    if (ms == 0) ms = ub::airtime_ms(23, batch_sf());
+    ub::ledger_add(batch_ledger, (uint32_t)time(nullptr), ms);
+}
+
+// Decide whether this wake sends, and pick the readings (batch_pick).
+bool batch_uplink_due(bool cold_boot) {
+    time_t now = time(nullptr);
+    struct tm lt;
+    localtime_r(&now, &lt);
+    bool day = lt.tm_hour >= DAY_START_HOUR && lt.tm_hour < DAY_END_HOUR;
+    bool first_day_wake = batch_clock_synced && day && lt.tm_yday != batch_day_done_yday;
+
+    uint32_t oldest = ub::ring_oldest(BATCH_RING, batch_total);
+    uint32_t unsent = batch_total - (batch_sent > oldest ? batch_sent : oldest);
+    bool full = ub::batch_full(batch_ring, BATCH_RING, batch_total, batch_sent,
+                               batch_cap(), batch_scratch);
+    // After a cold boot, send at once: it proves the link and syncs the clock.
+    bool due = !batch_first_uplink_done ||
+               ub::uplink_due(batch_clock_synced, lt.tm_hour, DAY_START_HOUR, DAY_END_HOUR,
+                              first_day_wake, unsent, batch_per_uplink(), full);
+    if (!due) {
+        DEBUG_PRINTLN(F("[Batch] No uplink due"));
+        return false;
+    }
+
+    batch_pick = ub::pick_batch(batch_ring, BATCH_RING, batch_total, batch_sent,
+                                UPLINK_REPEAT ? batch_per_uplink() : 0, batch_cap(),
+                                batch_scratch);
+    size_t len = ub::encoded_size(batch_scratch, batch_pick.count);
+    // Planned airtime: the payload with full FOpts, plus a JoinRequest when
+    // there is no session to restore (cold boot or after a failed join).
+    uint32_t planned = ub::airtime_ms(len + 13 + BATCH_FOPTS_RESERVE, batch_sf());
+    if (cold_boot || join_retry_count > 0) planned += ub::airtime_ms(23, batch_sf());
+    uint32_t used = ub::ledger_used_ms(batch_ledger, (uint32_t)now);
+    if (!ub::ledger_allows(batch_ledger, (uint32_t)now, planned, FAIR_USE_AIRTIME_MS_PER_DAY)) {
+        DEBUG_PRINT(F("[Batch] Fair use: "));
+        DEBUG_PRINT(used);
+        DEBUG_PRINT(F(" ms used in 24 h, "));
+        DEBUG_PRINT(planned);
+        DEBUG_PRINTLN(F(" ms planned. Uplink deferred."));
+        return false;
+    }
+    DEBUG_PRINT(F("[Batch] Uplink due: "));
+    DEBUG_PRINT(batch_pick.count);
+    DEBUG_PRINT(F(" readings, "));
+    DEBUG_PRINT(len);
+    DEBUG_PRINT(F(" B, airtime used in 24 h "));
+    DEBUG_PRINT(used);
+    DEBUG_PRINTLN(F(" ms"));
+    return true;
+}
+
+// Apply a DeviceTimeAns from the last downlink, if there was one.
+static void batch_apply_device_time() {
+    uint32_t ts = 0;
+    uint16_t ms = 0;
+    if (node->getMacDeviceTimeAns(&ts, &ms, true) != RADIOLIB_ERR_NONE || ts == 0) return;
+    time_t before = time(nullptr);
+    struct timeval tv = {(time_t)ts, (suseconds_t)ms * 1000};
+    settimeofday(&tv, nullptr);
+    int64_t delta = (int64_t)ts - (int64_t)before;
+    // Keep the ledger window and the reading schedule on the same clock.
+    ub::ledger_shift(batch_ledger, delta);
+    batch_next_slot += (time_t)delta;
+    batch_clock_synced = true;
+    batch_last_sync = (time_t)ts;
+    struct tm lt;
+    time_t now = (time_t)ts;
+    localtime_r(&now, &lt);
+    char buf[32];
+    strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &lt);
+    DEBUG_PRINT(F("[Time] Synced from network: "));
+    DEBUG_PRINT(buf);
+    DEBUG_PRINT(F(" local, clock moved "));
+    DEBUG_PRINT((int32_t)delta);
+    DEBUG_PRINTLN(F(" s"));
+}
+
+// PHASE 7: LoRaWAN uplink of the picked readings, downlink handling, time sync.
+void batch_send() {
+    DEBUG_PRINTLN(F("[Phase] LoRaWAN Uplink"));
+    esp_task_wdt_reset();
+
+    uint8_t payload[256];
+    size_t cap = batch_cap();
+    size_t node_cap = node->getMaxPayloadLen();
+    if (node_cap > BATCH_FOPTS_RESERVE && node_cap - BATCH_FOPTS_RESERVE < cap) {
+        cap = node_cap - BATCH_FOPTS_RESERVE;
+        batch_pick = ub::pick_batch(batch_ring, BATCH_RING, batch_total, batch_sent,
+                                    UPLINK_REPEAT ? batch_per_uplink() : 0, cap, batch_scratch);
+    }
+    uint32_t newest = batch_pick.first + batch_pick.count - 1;
+    uint32_t lag = batch_total - 1 - newest;
+    uint32_t interval_min = current_interval_seconds / 60;
+    size_t len = ub::encode(batch_scratch, batch_pick.count, ub::encode_battery(last_battery_v),
+                            (uint8_t)(interval_min > 255 ? 255 : interval_min),
+                            (uint8_t)newest, (uint8_t)(lag > 255 ? 255 : lag), payload, cap);
+    if (len == 0) {
+        DEBUG_PRINTLN(F("[Batch] Nothing to send."));
+        return;
+    }
+
+    // Ask for the network time once a day (and until the first answer).
+    time_t now = time(nullptr);
+    if (!batch_clock_synced || now - batch_last_sync > 86400) {
+        node->sendMacCommandReq(RADIOLIB_LORAWAN_MAC_DEVICE_TIME);
+    }
+
+    // Fixed data rate, ADR off (LORAWAN_UPLINK_DATARATE in config.h). Set
+    // before every uplink so a restored session cannot carry another rate.
+    node->setADR(false);
+    node->setDatarate(LORAWAN_UPLINK_DATARATE);
+
+    uint8_t downlinkPayload[256];
+    size_t downlinkLen = sizeof(downlinkPayload);
+    LoRaWANEvent_t evUp = {};             // filled by RadioLib with what it sent
+    int txResult = node->sendReceive(payload, len, ub::UB_FPORT,
+                                     downlinkPayload, &downlinkLen, false, &evUp);
+
+    if (txResult >= 0) {
+        ub::ledger_add(batch_ledger, (uint32_t)now, (uint32_t)node->getLastToA());
+        batch_sent = batch_pick.sent;
+        batch_first_uplink_done = true;
+        DEBUG_PRINT(F("[TX] Uplink successful: readings #"));
+        DEBUG_PRINT(batch_pick.first);
+        DEBUG_PRINT(F("-#"));
+        DEBUG_PRINT(newest);
+        DEBUG_PRINT(F(", "));
+        DEBUG_PRINT(len);
+        DEBUG_PRINT(F(" B, ToA "));
+        DEBUG_PRINT((uint32_t)node->getLastToA());
+        DEBUG_PRINTLN(F(" ms"));
+        // RadioLib's own record of the uplink, to compare with what the
+        // network server saw (or did not see) for the same FCnt.
+        DEBUG_PRINT(F("[TX] DR "));
+        DEBUG_PRINT(evUp.datarate);
+        DEBUG_PRINT(F(", "));
+        DEBUG_PRINT(String(evUp.freq, 3));
+        DEBUG_PRINT(F(" MHz, "));
+        DEBUG_PRINT(evUp.power);
+        DEBUG_PRINT(F(" dBm, FCnt "));
+        DEBUG_PRINTLN(evUp.fCnt);
+
+        batch_apply_device_time();
+        if (batch_clock_synced) {
+            time_t t = time(nullptr);
+            struct tm lt;
+            localtime_r(&t, &lt);
+            if (lt.tm_hour >= DAY_START_HOUR && lt.tm_hour < DAY_END_HOUR)
+                batch_day_done_yday = (int16_t)lt.tm_yday;
+        }
+
+        if (txResult > 0 && downlinkLen > 0) {
+            DEBUG_PRINT(F("[RX] Downlink on fPort "));
+            DEBUG_PRINT(txResult);
+            DEBUG_PRINT(F(", "));
+            DEBUG_PRINT(downlinkLen);
+            DEBUG_PRINTLN(F(" bytes"));
+            process_downlink(downlinkPayload, downlinkLen);
+        }
+
+        // Save session after successful TX (frame counters updated)
+        uint8_t* sessionPtr = node->getBufferSession();
+        if (sessionPtr != nullptr) {
+            session_save_rtc(sessionPtr, RADIOLIB_LORAWAN_SESSION_BUF_SIZE);
+        }
+        // Also save nonces in case they were updated
+        uint8_t* noncesPtr2 = node->getBufferNonces();
+        if (noncesPtr2 != nullptr) {
+            session_save_nonces(noncesPtr2, RADIOLIB_LORAWAN_NONCES_BUF_SIZE);
+        }
+    } else {
+        DEBUG_PRINT(F("[TX] Uplink FAILED, code: "));
+        DEBUG_PRINTLN(txResult);
+
+        // On TX failure, still save session to preserve frame counter
+        uint8_t* sessionPtr = node->getBufferSession();
+        if (sessionPtr != nullptr) {
+            session_save_rtc(sessionPtr, RADIOLIB_LORAWAN_SESSION_BUF_SIZE);
+        }
+    }
+}
+#endif // BATCH_UPLINK
 
 // =============================================================================
 // LOOP - Not used (everything runs in setup, then deep sleep)
@@ -791,21 +1029,8 @@ uint32_t calculate_sleep_interval() {
     }
     #endif
 
-    // TTN fair use: one uplink per wake, so the interval has to cover the last
-    // uplink's airtime within the daily budget. Applied after the battery
-    // multipliers and to downlink-set intervals alike. RadioLib's own duty-cycle
-    // limiter cannot do this: its timestamps are millis() and die in deep sleep.
-    if (node) {
-        uint32_t fair_use_s = (uint32_t)(((uint64_t)node->getLastToA() * 86400UL
-                              + FAIR_USE_AIRTIME_MS_PER_DAY - 1) / FAIR_USE_AIRTIME_MS_PER_DAY);
-        if (fair_use_s > interval) {
-            DEBUG_PRINT(F("[Sleep] Fair use: last ToA "));
-            DEBUG_PRINT((uint32_t)node->getLastToA());
-            DEBUG_PRINT(F(" ms, interval raised to "));
-            DEBUG_PRINTLN(fair_use_s);
-            interval = fair_use_s;
-        }
-    }
+    // TTN fair use is enforced per uplink by the 24 h airtime ledger
+    // (batch_uplink_due), not by stretching the interval.
 
     return interval;
 }
