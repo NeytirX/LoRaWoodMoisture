@@ -8,9 +8,9 @@ How often the sensor measures and sends, for each LoRaWAN spreading factor, unde
 
 - **Airtime budget 25 s a day.** TTN's Fair Use Policy allows 30 s of uplink airtime per device per day; 5 s stay free for joins after a reboot and for MAC commands that ride along in uplinks. A guard in the firmware counts airtime over the last 24 h and delays an uplink rather than exceed the budget.
 - **A reading at most every 15 min, an uplink at most every 30 min.**
-- **Day 07:00 to 20:00 local time** (Swiss time, following summer time). By day each uplink carries the readings since the last one. **The night's readings are bundled into the uplinks at 07:00**: nobody reads them at night, and bundling saves airtime. The board learns the time from TTN once a day (LoRaWAN DeviceTimeReq); until the first sync it sends on the day schedule around the clock.
+- **Day 07:00 to 20:00 local time** (Swiss time, following summer time). By day each uplink carries the readings since the last one. **At night readings are only bundled**: an uplink goes out only when a full one has collected, and the rest at the first day wake after 07:00. Nobody reads them at night, and full uplinks save airtime. The board learns the time from TTN once a day (LoRaWAN DeviceTimeReq); until the first sync it sends on the day schedule around the clock.
 - **Repeat:** each day uplink also carries the previous uplink's readings, so one lost uplink loses nothing if the next one arrives. The first 07:00 uplink is sent confirmed; without an acknowledgement its readings ride along in the next uplink.
-- **Payload:** a 2 B header (battery, minutes since the newest reading), 5 B for the first reading (resistance, moisture content, wood temperature, flags), then 3 B per following reading as differences from the previous one. Moisture content is always sent: it is what the sensor exists for. 3 B of each uplink are kept free for MAC commands.
+- **Payload:** a 3 B header (battery, reading interval, sequence number of the newest reading), 5 B for the first reading (resistance on a log scale, moisture content, wood temperature, flags with front end and ADC-nonlinear), then 3 B per following reading as differences from the previous one; a full 5 B reading again after a large jump or a flag change. Moisture content is always sent: it is what the sensor exists for. 3 B of each uplink are kept free for MAC commands.
 
 ## Spreading factors
 
@@ -27,7 +27,7 @@ A LoRa spreading factor (SF) trades speed for range. Each step up roughly double
 | SF12 | DR0 | -20.0 dB | 51 B | 14 | 2138 ms |
 | SF11 | DR1 | -17.5 dB | 51 B | 14 | 1151 ms |
 | SF10 | DR2 | -15.0 dB | 51 B | 14 | 535 ms |
-| SF9 | DR3 | -12.5 dB | 115 B | 36 | 288 ms |
+| SF9 | DR3 | -12.5 dB | 115 B | 35 | 288 ms |
 | SF8 | DR4 | -10.0 dB | 242 B | 78 | 154 ms |
 | SF7 | DR5 | -7.5 dB | 242 B | 78 | 87 ms |
 
@@ -42,24 +42,24 @@ Three profiles per spreading factor:
 
 | Profile | Reading every | Day uplink every | Repeat | Readings/day | Uplinks/day | Airtime/day | Radio awake/day | Largest uplink |
 |---------|---------------|------------------|--------|--------------|-------------|-------------|-----------------|----------------|
-| SF12 max | 20 min | 120 min | yes | 72 | 10 (3 at 07:00) | 24.3 s | 84 s | 46 B |
-| SF12 balanced | 30 min | 120 min | yes | 48 | 9 (2 at 07:00) | 19.7 s | 74 s | 46 B |
-| SF12 saver | 30 min | 180 min | yes | 48 | 7 (2 at 07:00) | 17.1 s | 59 s | 46 B |
-| SF11 max | 15 min | 60 min | yes | 96 | 17 (4 at 07:00) | 20.2 s | 122 s | 46 B |
-| SF11 balanced | 30 min | 120 min | yes | 48 | 9 (2 at 07:00) | 10.7 s | 65 s | 46 B |
-| SF11 saver | 30 min | 180 min | yes | 48 | 7 (2 at 07:00) | 9.2 s | 51 s | 46 B |
-| SF10 max | 15 min | 30 min | yes | 96 | 30 (4 at 07:00) | 13.0 s | 193 s | 46 B |
-| SF10 balanced | 30 min | 120 min | yes | 48 | 9 (2 at 07:00) | 4.9 s | 59 s | 46 B |
-| SF10 saver | 30 min | 180 min | yes | 48 | 7 (2 at 07:00) | 4.3 s | 46 s | 46 B |
-| SF9 max | 15 min | 30 min | yes | 96 | 28 (2 at 07:00) | 6.8 s | 175 s | 112 B |
-| SF9 balanced | 30 min | 120 min | yes | 48 | 8 (1 at 07:00) | 2.5 s | 50 s | 70 B |
-| SF9 saver | 30 min | 240 min | yes | 48 | 5 (1 at 07:00) | 2.0 s | 32 s | 70 B |
-| SF8 max | 15 min | 30 min | yes | 96 | 27 (1 at 07:00) | 3.6 s | 166 s | 136 B |
-| SF8 balanced | 30 min | 120 min | yes | 48 | 8 (1 at 07:00) | 1.3 s | 49 s | 70 B |
-| SF8 saver | 30 min | 240 min | yes | 48 | 5 (1 at 07:00) | 1.1 s | 31 s | 70 B |
-| SF7 max | 15 min | 30 min | yes | 96 | 27 (1 at 07:00) | 2.0 s | 164 s | 136 B |
-| SF7 balanced | 30 min | 120 min | yes | 48 | 8 (1 at 07:00) | 0.8 s | 49 s | 70 B |
-| SF7 saver | 30 min | 240 min | yes | 48 | 5 (1 at 07:00) | 0.6 s | 31 s | 70 B |
+| SF12 max | 20 min | 120 min | yes | 72 | 10 (3 for the night) | 24.3 s | 84 s | 47 B |
+| SF12 balanced | 30 min | 120 min | yes | 48 | 9 (2 for the night) | 19.7 s | 74 s | 47 B |
+| SF12 saver | 30 min | 180 min | yes | 48 | 7 (2 for the night) | 17.1 s | 59 s | 47 B |
+| SF11 max | 15 min | 60 min | yes | 96 | 17 (4 for the night) | 20.2 s | 122 s | 47 B |
+| SF11 balanced | 30 min | 120 min | yes | 48 | 9 (2 for the night) | 10.7 s | 65 s | 47 B |
+| SF11 saver | 30 min | 180 min | yes | 48 | 7 (2 for the night) | 9.2 s | 51 s | 47 B |
+| SF10 max | 15 min | 30 min | yes | 96 | 30 (4 for the night) | 14.2 s | 194 s | 47 B |
+| SF10 balanced | 30 min | 120 min | yes | 48 | 9 (2 for the night) | 5.0 s | 59 s | 47 B |
+| SF10 saver | 30 min | 180 min | yes | 48 | 7 (2 for the night) | 4.3 s | 46 s | 47 B |
+| SF9 max | 15 min | 30 min | yes | 96 | 28 (2 for the night) | 6.8 s | 175 s | 110 B |
+| SF9 balanced | 30 min | 120 min | yes | 48 | 8 (1 for the night) | 2.5 s | 50 s | 71 B |
+| SF9 saver | 30 min | 240 min | yes | 48 | 5 (1 for the night) | 2.0 s | 32 s | 71 B |
+| SF8 max | 15 min | 30 min | yes | 96 | 27 (1 for the night) | 3.6 s | 166 s | 137 B |
+| SF8 balanced | 30 min | 120 min | yes | 48 | 8 (1 for the night) | 1.3 s | 49 s | 71 B |
+| SF8 saver | 30 min | 240 min | yes | 48 | 5 (1 for the night) | 1.1 s | 31 s | 71 B |
+| SF7 max | 15 min | 30 min | yes | 96 | 27 (1 for the night) | 2.1 s | 164 s | 137 B |
+| SF7 balanced | 30 min | 120 min | yes | 48 | 8 (1 for the night) | 0.8 s | 49 s | 71 B |
+| SF7 saver | 30 min | 240 min | yes | 48 | 5 (1 for the night) | 0.6 s | 31 s | 71 B |
 
 "Radio awake" is time on air plus about 6 s of receive windows per uplink; the 6 s was measured once at SF12 (8 s awake for a 2 s uplink, 2026-11-25). "Readings/day" counts the night readings that arrive at 07:00.
 

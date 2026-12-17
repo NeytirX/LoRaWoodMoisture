@@ -12,7 +12,7 @@ Rules shared by all profiles (see the doc for why):
   - day 07:00-20:00 local, one uplink per day interval; the night's readings
     are bundled into uplinks at 07:00
   - "repeat" means every day uplink also carries the previous uplink's readings
-  - payload: 2 B header, 5 B first reading, 3 B per following reading (deltas)
+  - payload: 3 B header, 5 B first reading, 3 B per following reading (deltas)
   - 3 B of each uplink kept free for MAC commands (FOpts)
   - airtime budget 25 s a day (TTN fair use allows 30 s)
 
@@ -25,7 +25,7 @@ import sys
 BUDGET_S = float(sys.argv[1]) if len(sys.argv) > 1 else 25.0   # FAIR_USE_AIRTIME_MS_PER_DAY
 LORAWAN_OVERHEAD = 13       # MHDR, DevAddr, FCtrl, FCnt, FPort, MIC
 FOPTS_RESERVE = 3           # room left for MAC answers in each uplink
-HEADER, FIRST, DELTA = 2, 5, 3
+HEADER, FIRST, DELTA = 3, 5, 3
 DAY_MIN, NIGHT_MIN = 13 * 60, 11 * 60
 RX_AWAKE_S = 6.0            # measured once at SF12 (2026-11-25): 8 s awake per uplink, 2 s of it TX
 
@@ -99,7 +99,7 @@ def row(name, e):
         return f"| {name} | does not fit in {BUDGET_S:.0f} s/day | | | | | | | |"
     return (f"| {name} | {e['reading']} min | {e['uplink']} min | "
             f"{'yes' if e['repeat'] else 'no'} | {e['readings']} | {e['uplinks']} "
-            f"({e['morning']} at 07:00) | {e['air']:.1f} s | {e['awake']:.0f} s | {e['max_b']} B |")
+            f"({e['morning']} for the night) | {e['air']:.1f} s | {e['awake']:.0f} s | {e['max_b']} B |")
 
 
 def main():
