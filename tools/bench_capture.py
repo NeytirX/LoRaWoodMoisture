@@ -10,8 +10,9 @@ reading. Never connect both at once: each puts its own voltage on the wood.
 Every BENCH line the board prints is also kept in <out>.raw.log, so nothing is
 lost if a prompt is answered wrong.
 
-Usage: python bench_capture.py <port> <out.csv>
-       e.g. python bench_capture.py COM5 readings_2026-12-16.csv
+Usage: python bench_capture.py <port> <out.csv> [room_temp_c]
+       e.g. python bench_capture.py COM5 readings_2026-12-17.csv
+Room temperature is fixed for the session: 21 C unless given as the third argument.
 Needs pyserial (pip install pyserial).
 """
 import csv
@@ -84,9 +85,10 @@ def next_reading(lines):
 
 
 def main():
-    if len(sys.argv) != 3:
+    if len(sys.argv) not in (3, 4):
         sys.exit(__doc__)
     port, out_path = sys.argv[1], sys.argv[2]
+    room = sys.argv[3] if len(sys.argv) == 4 else "21"
     species = load_species()
     lines = queue.Queue()
     threading.Thread(target=reader, args=(port, lines, out_path + ".raw.log"),
@@ -98,9 +100,9 @@ def main():
     if new_file:
         writer.writeheader()
 
-    specimen, code, room, m0, mass, setting = "", "", "", "", "", ""
+    specimen, code, m0, mass, setting = "", "", "", "", ""
     last_specimen = ""
-    print("Ctrl+C to stop. Blank answer keeps the value in brackets.")
+    print(f"Room temperature {room} C for every row. Ctrl+C to stop. Blank answer keeps the value in brackets.")
     while True:
         # No default for the ID: an Enter pressed by habit would file this
         # reading under the previous specimen.
@@ -113,7 +115,6 @@ def main():
         if code not in species:
             print(f"  unknown species {code!r}")
             continue
-        room = ask("room temperature C", room)
         # Kept only when the same specimen is read again (e.g. moved to the
         # oscillator); a new ID starts blank so no mass carries over by accident.
         if specimen != last_specimen:
