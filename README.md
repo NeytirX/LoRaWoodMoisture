@@ -149,30 +149,29 @@ I2C (PMIC + ADS1115 external ADC):
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
-| `NORMAL_SEND_INTERVAL_SECONDS` | 3600 | Measurement interval (1 hour) |
-| `LORAWAN_JOIN_MAX_RETRIES` | 5 | Max join attempts |
+| `READING_INTERVAL_MIN` | 30 | Measurement interval (see Uplink Profiles) |
 | `CRITICAL_BATTERY_THRESHOLD_V` | 3.2 | Critical cutoff threshold (V) |
 | `LOW_BATTERY_THRESHOLD_V` | 3.4 | Extended sleep threshold (V) |
 | `BATTERY_ABSENT_THRESHOLD_V` | 0.5 | Below this + USB present = no battery connected |
 | `WATCHDOG_TIMEOUT_SECONDS` | 120 | Watchdog timer (seconds) |
 
-### Uplink Data Rate
+### Uplink Profiles
 
-Uplinks go out at a fixed **SF12** (EU868 DR0) with ADR off, since 2026-11-25. From the balcony test site, SF9 uplinks on the 867.x channels never reached TTN, while SF12 uplinks arrived down to SNR -18 dB; SF12 tolerates about 7.5 dB weaker signals than SF9. Details: `docs/ai/issues.md` #25.
+The sensor measures every **30 min** and sends the readings in **batches**: by day (07:00 to 20:00 Swiss time) every 2 h, at night only when an uplink is full, and the rest of the night at the first wake after 07:00. Each uplink also re-sends the previous batch, so one lost uplink loses no data. Uplinks go out at a fixed **SF12** (EU868 DR0) with ADR off, since 2026-11-25: from the balcony test site, SF9 uplinks on the 867.x channels never reached TTN, while SF12 uplinks arrived down to SNR -18 dB (`docs/ai/issues.md` #25). That is about 8 uplinks and 18 s of airtime a day, within a 25 s budget (TTN allows 30 s).
 
-The cost is airtime. An SF12 uplink takes ~2 s on air (SF9: ~0.27 s), and the fair-use floor (`FAIR_USE_AIRTIME_MS_PER_DAY`, 15 s a day, half of TTN's 30 s) stretches the interval from 1 hour to about **3.2 hours**, so roughly 7 to 8 readings a day instead of 24.
-
-To change it later, edit `include/config.h` and reflash:
+**[docs/uplink_profiles.md](docs/uplink_profiles.md)** describes each spreading factor (SF7 to SF12) and gives three profiles for each (max, balanced, saver) with a ready-to-copy block for `include/config.h`:
 
 | Setting | Now | What it does |
 |---------|-----|--------------|
-| `LORAWAN_UPLINK_DATARATE` | `0` (SF12) | Uplink data rate. `3` (SF9) restores hourly readings once the site has a better link or its own gateway; `1` (SF11) is a middle step at ~1.6 h |
-| `FAIR_USE_AIRTIME_MS_PER_DAY` | `15000` | Daily airtime budget that sets the interval floor; TTN allows 30000 |
-| `NORMAL_SEND_INTERVAL_SECONDS` | `3600` | Interval used when the floor is shorter (SF9 and faster) |
+| `LORAWAN_UPLINK_DATARATE` | `0` (SF12) | Uplink data rate; `3` (SF9) once the site has a better link or its own gateway |
+| `READING_INTERVAL_MIN` | `30` | Minutes between readings |
+| `DAY_UPLINK_INTERVAL_MIN` | `120` | Minutes of readings per day uplink |
+| `UPLINK_REPEAT` | `1` | Re-send the previous batch in each uplink |
+| `FAIR_USE_AIRTIME_MS_PER_DAY` | `25000` | Daily airtime budget; the firmware defers an uplink rather than exceed it |
 
-Check the `[TX] DR ...` serial line after a change: it prints the data rate, channel and power RadioLib actually used.
+Check the `[Batch]` and `[TX] DR ...` serial lines after a change: they show each uplink decision and the data rate and channel RadioLib actually used.
 
-Each wake cycle sends exactly one uplink (single-TX-per-cycle design): the firmware performs a single `sendReceive()` with no retry loop. A failed uplink is intentionally dropped and the device sleeps until the next measurement; for an hourly cadence a missed reading is acceptable, and skipping retries saves the battery and air-time they would cost.
+Uplinks are unconfirmed and never retried within a wake; the repeat in the next uplink covers a lost one. A failed join retries at the next reading slot that has an uplink due.
 
 ### Downlink Commands (Remote Configuration)
 
@@ -180,7 +179,7 @@ Send downlink messages on any port to reconfigure the device:
 
 | Command | Byte Format | Description |
 |---------|-------------|-------------|
-| Set Interval | `0x01 HH LL` | Set measurement interval (HH:LL = minutes, big-endian uint16) |
+| Set Interval | `0x01 HH LL` | Set the reading interval (HH:LL = minutes, big-endian uint16) |
 | Set Species | `0x02 XX` | Set wood species index (XX = 0 to NUM_WOOD_SPECIES-1) |
 | Force Rejoin | `0x03` | Force a fresh OTAA join on next wake |
 | Set TX Power | `0x04 XX` | Reserved: parsed but not applied; with ADR off, TX power stays at RadioLib's default (16 dBm on EU868) |

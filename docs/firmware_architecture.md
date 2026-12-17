@@ -55,7 +55,7 @@ RadioLib uses a synchronous/blocking API. The entire cycle runs in `setup()`, th
 | 2. Sensor Init | ADC attenuation, DS18B20 detection | Continue (default-temp fallback, flagged in payload) |
 | 3. Radio Init + Join/Restore | SX1262 init, restore session, OTAA activate | Sleep and retry |
 | 5. Sensor Measurement | Resistance, temperature, MC calculation | Continue with available data |
-| 6. Build Payload | Cayenne LPP encoding | Skip TX if empty |
+| 6. Build Payload | LoRaWAN: store the reading and send a batch when due (`docs/uplink_profiles.md`); P2P: Cayenne LPP | Sleep to the next reading if no uplink is due |
 | 7. LoRaWAN Uplink | sendReceive() with downlink check | Save session, sleep |
 | 8. Deep Sleep | Timer wakeup configured | N/A |
 
@@ -273,7 +273,7 @@ Where A and B are species-specific coefficients from FPL GTR-6 Table 1.
 **Library:** RadioLib (pinned `^7.1.0`, resolves to 7.7.1 as of 2026-06-04)
 **Region:** Runtime-selected from NVS on every boot in `execute_phase_radio_and_join()`; compile-time default is the `LORAWAN_REGION_DEFAULT` tunable in `config.h` (0=EU868, shipped default; 1=EU433) — single firmware binary for both board types
 **Radio:** SX1262 (T-Beam v1.1/v1.2)
-**Payload Format:** Cayenne LPP
+**Payload Format:** batched readings on fPort 2 (`include/uplink_batch.h`, decoded by `tools/ttn_uplink_formatter.js`, described in `docs/uplink_profiles.md`); the P2P build sends Cayenne LPP
 
 **Region Detection (NVS-based):**
 ```cpp
@@ -319,7 +319,7 @@ int txResult = node.sendReceive(data, len, fPort, downBuf, &downLen);
 
 | Byte | Command | Payload | Action |
 |------|---------|---------|--------|
-| 0x01 | Set Interval | 2 bytes (uint16 big-endian, minutes) | Adjusts `current_interval_seconds` |
+| 0x01 | Set Interval | 2 bytes (uint16 big-endian, minutes) | Sets the reading interval (`current_interval_seconds`) |
 | 0x02 | Set Species | 1 byte (species index) | Changes `selected_species_index` |
 | 0x03 | Force Rejoin | None | Invalidates session, will rejoin on next boot |
 | 0x04 | Set TX Power | 1 byte (power index) | Reserved: parsed and logged, but not applied — ADR manages TX power |

@@ -9,10 +9,12 @@ profiles under the same rules and prints them as Markdown tables:
   saver     readings every 30 min, the fewest uplinks (day data at most 4 h old)
 
 Rules shared by all profiles (see the doc for why):
-  - day 07:00-20:00 local, one uplink per day interval; the night's readings
-    are bundled into uplinks at 07:00
-  - "repeat" means every day uplink also carries the previous uplink's readings
-  - payload: 3 B header, 5 B first reading, 3 B per following reading (deltas)
+  - day 07:00-20:00 local: an uplink when a day interval's readings are
+    collected, and at the first day wake (the rest of the night)
+  - night: an uplink only when a full one has collected
+  - "repeat": each uplink also carries up to one day interval's worth of
+    already sent readings, as far as they fit
+  - payload: 4 B header, 5 B first reading, 3 B per following reading (deltas)
   - 3 B of each uplink kept free for MAC commands (FOpts)
   - airtime budget 25 s a day (TTN fair use allows 30 s)
 
@@ -25,8 +27,8 @@ import sys
 BUDGET_S = float(sys.argv[1]) if len(sys.argv) > 1 else 25.0   # FAIR_USE_AIRTIME_MS_PER_DAY
 LORAWAN_OVERHEAD = 13       # MHDR, DevAddr, FCtrl, FCnt, FPort, MIC
 FOPTS_RESERVE = 3           # room left for MAC answers in each uplink
-HEADER, FIRST, DELTA = 3, 5, 3
-DAY_MIN, NIGHT_MIN = 13 * 60, 11 * 60
+HEADER, FIRST, DELTA = 4, 5, 3
+DAY_START, DAY_END = 7, 20
 RX_AWAKE_S = 6.0            # measured once at SF12 (2026-11-25): 8 s awake per uplink, 2 s of it TX
 
 # EU868 at 125 kHz: SF -> (DR, max application payload from RadioLib's band
@@ -55,25 +57,54 @@ def capacity(sf):
     return (limit - HEADER - FIRST) // DELTA + 1
 
 
-def evaluate(sf, reading_min, uplink_min, repeat):
+def fit(n, cap):
+    """Most readings that fit cap readings worth of payload (all deltas)."""
+    return min(n, cap)
+
+
+def simulate(sf, reading_min, uplink_min, repeat):
+    """Run the firmware's rules (src/main.cpp, include/uplink_batch.h) for two
+    days with the clock synced; report the second day. Every reading is
+    assumed to encode as a delta after the first (3 B)."""
     cap = capacity(sf)
-    new = uplink_min // reading_min
-    per_day_uplink = 2 * new if repeat else new
-    if per_day_uplink > cap:
-        return None
-    day_uplinks = math.ceil(DAY_MIN / uplink_min)
-    night = NIGHT_MIN // reading_min
-    night_uplinks = []
-    while night > 0:
-        night_uplinks.append(min(cap, night))
-        night -= night_uplinks[-1]
-    loads = [per_day_uplink] * day_uplinks + night_uplinks
-    air = sum(airtime_s(size_b(n), sf) for n in loads)
+    per = max(1, uplink_min // reading_min)
+    rep = per if repeat else 0
+    total = sent = 0
+    day_done = -1
+    loads = []
+    for k in range(2 * 24 * 60 // reading_min):
+        t = k * reading_min
+        day_idx, hour = t // 1440, (t % 1440) // 60
+        total += 1
+        unsent = total - sent
+        full = size_b(unsent) + DELTA > SF_TABLE[sf][1] - FOPTS_RESERVE
+        is_day = DAY_START <= hour < DAY_END
+        first_day_wake = is_day and day_done != day_idx
+        due = (first_day_wake or unsent >= per or full) if is_day else full
+        if not due:
+            continue
+        if fit(unsent, cap) == unsent:
+            n = fit(unsent + min(rep, sent), cap)
+            sent = total
+        else:
+            n = cap
+            sent += cap
+        if is_day:
+            day_done = day_idx
+        if day_idx == 1:
+            loads.append((hour, n))
+    return loads
+
+
+def evaluate(sf, reading_min, uplink_min, repeat):
+    loads = simulate(sf, reading_min, uplink_min, repeat)
+    air = sum(airtime_s(size_b(n), sf) for _, n in loads)
+    night = sum(1 for h, _ in loads if not DAY_START <= h < DAY_END or h == DAY_START)
     return {
         "sf": sf, "reading": reading_min, "uplink": uplink_min, "repeat": repeat,
         "readings": 24 * 60 // reading_min, "uplinks": len(loads),
-        "morning": len(night_uplinks), "air": air,
-        "awake": air + RX_AWAKE_S * len(loads), "max_b": max(size_b(n) for n in loads),
+        "morning": night, "air": air,
+        "awake": air + RX_AWAKE_S * len(loads), "max_b": max(size_b(n) for _, n in loads),
     }
 
 
@@ -118,6 +149,19 @@ def main():
     for sf in SF_TABLE:
         for mode in ("max", "balanced", "saver"):
             print(row(f"SF{sf} {mode}", pick(sf, mode)))
+    print("\n### Templates for include/config.h\n")
+    for sf in SF_TABLE:
+        for mode in ("max", "balanced", "saver"):
+            e = pick(sf, mode)
+            if e is None:
+                continue
+            print(f"**SF{sf} {mode}**\n")
+            print("```c")
+            print(f"#define LORAWAN_UPLINK_DATARATE        {SF_TABLE[sf][0]}")
+            print(f"#define READING_INTERVAL_MIN           {e['reading']}")
+            print(f"#define DAY_UPLINK_INTERVAL_MIN        {e['uplink']}")
+            print(f"#define UPLINK_REPEAT                  {1 if e['repeat'] else 0}")
+            print("```\n")
 
 
 if __name__ == "__main__":
